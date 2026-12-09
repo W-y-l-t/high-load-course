@@ -4,7 +4,6 @@ import ru.quipy.core.annotations.StateTransitionFunc
 import ru.quipy.domain.AggregateState
 import ru.quipy.payments.api.PaymentAggregate
 import ru.quipy.payments.api.PaymentCreatedEvent
-import ru.quipy.payments.api.PaymentOutcome
 import ru.quipy.payments.api.PaymentProcessedEvent
 import ru.quipy.payments.api.PaymentSubmittedEvent
 import java.time.Duration
@@ -46,8 +45,7 @@ class PaymentAggregateState : AggregateState<UUID, PaymentAggregate> {
             event.processedAt,
             event.transactionId,
             event.reason,
-            event.success,
-            event.outcome,
+            event.success
         )
         updatedAt = createdAt
     }
@@ -65,6 +63,5 @@ class PaymentAggregateState : AggregateState<UUID, PaymentAggregate> {
         val transactionId: UUID?,
         val reason: String?,
         val success: Boolean,
-        val outcome: PaymentOutcome,
     )
 }

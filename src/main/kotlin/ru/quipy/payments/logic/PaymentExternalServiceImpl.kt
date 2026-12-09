@@ -11,7 +11,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import ru.quipy.common.utils.RequestMetrics
 import ru.quipy.common.utils.SlidingWindowRateLimiter
-import ru.quipy.payments.api.PaymentOutcome
 import java.io.IOException
 import java.net.ConnectException
 import java.net.URI
@@ -30,6 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+
+// Advice: always treat time as a Duration
 class PaymentExternalSystemAdapterImpl(
     private val account: PaymentAccountProperties,
     private val client: HttpClient,
@@ -54,7 +55,6 @@ class PaymentExternalSystemAdapterImpl(
     private val concurrentRequests = Semaphore(concurrencyLimit)
     private val accountMetrics = PaymentAccountMetrics(account, meterRegistry, timeoutPolicy, concurrencyLimit)
     private val requestMetrics = RequestMetrics(meterRegistry)
-    private val ingressLimiter = SlidingWindowRateLimiter(account.rateLimitPerSec.toLong(), rateWindow)
     private val requestRateLimiter = SlidingWindowRateLimiter(account.rateLimitPerSec.toLong(), rateWindow)
     private val throughputPerMillis = minOf(
         account.rateLimitPerSec.toDouble() / 1000,
@@ -67,7 +67,7 @@ class PaymentExternalSystemAdapterImpl(
         ((deadline - now - account.averageProcessingTime.toMillis()) * throughputPerMillis)
             .toInt().coerceAtLeast(0)
 
-    override fun tryAdmit(): Boolean = ingressLimiter.tick()
+    override fun tryAdmit(): Boolean = requestRateLimiter.tick()
 
     override suspend fun performPayment(
         paymentId: UUID,
@@ -75,7 +75,7 @@ class PaymentExternalSystemAdapterImpl(
         amount: Int,
         deadline: Long,
     ): PaymentResult {
-        var result = PaymentResult(PaymentOutcome.FAILED, null, "deadline")
+        var result = PaymentResult(success = false, transactionId = null, reason = "deadline")
         var retryDelayMillis = 200L
         repeat(MAX_ATTEMPTS) { attempt ->
             val outcome = performAttempt(paymentId, transactionId, amount, deadline, attempt > 0) ?: return result
@@ -106,7 +106,6 @@ class PaymentExternalSystemAdapterImpl(
             withTimeoutOrNull(deadline - now()) {
                 concurrentRequests.acquire()
                 acquired = true
-                while (!requestRateLimiter.tick()) delay(requestRateLimiter.millisUntilPermit().coerceAtLeast(1))
             } ?: return null
 
             val remainingMillis = deadline - now()
@@ -134,27 +133,27 @@ class PaymentExternalSystemAdapterImpl(
                 }
                 val reason = when {
                     response.status in 200..299 && response.body.result -> "success"
-                    response.status >= 500 -> "response_unknown"
+                    response.status >= 500 -> "response_error"
                     response.isTimeout -> "provider_timeout"
                     response.body.message?.contains("Rate limit", ignoreCase = true) == true -> "provider_rate_limit"
                     response.body.message == "Temporary error" -> "temporary_error"
                     else -> "provider_rejected"
                 }
-                val outcome = when (reason) {
-                    "success" -> PaymentOutcome.SUCCESS
-                    "response_unknown" -> PaymentOutcome.UNKNOWN
-                    else -> PaymentOutcome.FAILED
-                }
-                return PaymentResult(outcome, transactionId, reason, sentAt)
+                return PaymentResult(
+                    success = reason == "success",
+                    transactionId = transactionId,
+                    reason = reason,
+                    sentAt = sentAt,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (e is HttpConnectTimeoutException || e is ConnectException) {
-                    return PaymentResult(PaymentOutcome.FAILED, transactionId, "connection_failed")
+                    return PaymentResult(success = false, transactionId = transactionId, reason = "connection_failed")
                 }
-                val reason = if (isPaymentRequestTimeout(e)) "client_timeout_unknown" else "response_unknown"
+                val reason = if (isPaymentRequestTimeout(e)) "client_timeout" else "response_error"
                 logger.debug("Payment request failed, payment={}, txId={}, reason={}", paymentId, transactionId, reason, e)
-                return PaymentResult(PaymentOutcome.UNKNOWN, transactionId, reason, sentAt)
+                return PaymentResult(success = false, transactionId = transactionId, reason = reason, sentAt = sentAt)
             } finally {
                 requestMetrics.served.increment()
                 accountMetrics.recordResponseTime(System.nanoTime() - startedAt)

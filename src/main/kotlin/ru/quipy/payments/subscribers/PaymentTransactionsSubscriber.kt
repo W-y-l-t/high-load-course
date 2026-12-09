@@ -5,7 +5,6 @@ import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Service
 import ru.quipy.payments.api.PaymentAggregate
-import ru.quipy.payments.api.PaymentOutcome
 import ru.quipy.payments.api.PaymentProcessedEvent
 import ru.quipy.streams.AggregateSubscriptionsManager
 import ru.quipy.streams.annotation.RetryConf
@@ -38,11 +37,7 @@ class PaymentTransactionsSubscriber {
                 }.add(
                     PaymentLogRecord(
                         event.processedAt,
-                        status = when (event.outcome) {
-                            PaymentOutcome.SUCCESS -> PaymentStatus.SUCCESS
-                            PaymentOutcome.FAILED -> PaymentStatus.FAILED
-                            PaymentOutcome.UNKNOWN -> PaymentStatus.UNKNOWN
-                        },
+                        status = if (event.success) PaymentStatus.SUCCESS else PaymentStatus.FAILED,
                         event.amount,
                         event.paymentId,
                     )
@@ -60,7 +55,6 @@ class PaymentTransactionsSubscriber {
 
     enum class PaymentStatus {
         FAILED,
-        SUCCESS,
-        UNKNOWN
+        SUCCESS
     }
 }

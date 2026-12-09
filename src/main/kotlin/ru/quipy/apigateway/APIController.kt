@@ -75,10 +75,8 @@ class APIController(
         } catch (e: RejectedExecutionException) {
             rejectedPayments.increment()
             logger.debug("Payment admission rejected, order={}, reason={}", orderId, e.message)
-            // Bombardier assigns this value directly to its epoch-millisecond slowDownTill.
-            val retryAt = System.currentTimeMillis() + 100L
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
-                .header(HttpHeaders.RETRY_AFTER, retryAt.toString())
+                .header(HttpHeaders.RETRY_AFTER, deadline.toString())
                 .build<Void>()
         }
 

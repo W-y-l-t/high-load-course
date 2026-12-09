@@ -16,7 +16,6 @@ import org.springframework.stereotype.Service
 import ru.quipy.common.utils.NamedThreadFactory
 import ru.quipy.core.EventSourcingService
 import ru.quipy.payments.api.PaymentAggregate
-import ru.quipy.payments.api.PaymentOutcome
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.RejectedExecutionException
@@ -64,7 +63,7 @@ class OrderPayer(
             paymentExecutor.execute {
                 val transactionId = UUID.randomUUID()
                 try {
-                    paymentESService.create { it.create(paymentId, orderId, amount, transactionId) }
+                    paymentESService.create { it.create(paymentId, orderId, amount) }
                 } catch (e: Exception) {
                     inFlight.decrementAndGet()
                     metrics.finished("creation_write_error")
@@ -103,16 +102,16 @@ class OrderPayer(
             val result = try {
                 account.performPayment(paymentId, transactionId, amount, deadline)
             } catch (e: CancellationException) {
-                PaymentResult(PaymentOutcome.UNKNOWN, transactionId, "processing_cancelled")
+                PaymentResult(success = false, transactionId = transactionId, reason = "processing_cancelled")
             } catch (e: Exception) {
                 logger.error("Unexpected payment processing failure, payment={}", paymentId, e)
-                PaymentResult(PaymentOutcome.UNKNOWN, transactionId, "processing_error")
+                PaymentResult(success = false, transactionId = transactionId, reason = "processing_error")
             }
             withContext(NonCancellable + Dispatchers.IO) {
                 try {
                     paymentESService.update(paymentId) {
                         it.logProcessing(
-                            result.outcome, now(), result.transactionId, result.reason,
+                            result.success, now(), result.transactionId, result.reason,
                             sentAt = result.sentAt,
                             timeBeforeSend = result.sentAt?.let { time ->
                                 Duration.ofMillis((time - createdAt).coerceAtLeast(0))
@@ -122,7 +121,7 @@ class OrderPayer(
                     metrics.finished(result.reason)
                 } catch (e: Exception) {
                     metrics.finished("result_write_error")
-                    logger.error("Failed to persist payment result, payment={}, outcome={}", paymentId, result.outcome, e)
+                    logger.error("Failed to persist payment result, payment={}, success={}", paymentId, result.success, e)
                 }
             }
         } finally {

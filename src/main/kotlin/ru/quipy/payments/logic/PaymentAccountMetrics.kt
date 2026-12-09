@@ -22,7 +22,7 @@ internal class PaymentAccountMetrics(
     private val errors = registry.counter("payments.provider.requests", tags.and("outcome", "error"))
     private val retries = registry.counter("payments.provider.retries", tags)
     private val admissionWait = Timer.builder("payments.provider.admission.wait")
-        .description("Time waiting for local capacity and a rate permit before HTTP submission")
+        .description("Time from attempt start to HTTP submission, including the wait for local capacity")
         .tags(tags).publishPercentiles(0.5, 0.95, 0.99).register(registry)
     private val responseTime = Timer.builder("payments.provider.response.duration")
         .description("Time from HTTP submission until the attempt finishes")

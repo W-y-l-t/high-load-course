@@ -1,14 +1,21 @@
 package ru.quipy.payments.logic
 
-import ru.quipy.payments.api.PaymentOutcome
 import java.time.Duration
 import java.util.UUID
 
 interface PaymentService {
+    /**
+     * Submit payment request to some external service.
+     */
     fun selectAccount(): PaymentExternalSystemAdapter?
 }
 
-/** An account in the external payment system. */
+/**
+ * Adapter for external payment system. Represents the account in the external system.
+ *
+ * !!! You can extend the interface with additional methods if needed. !!!
+
+ */
 interface PaymentExternalSystemAdapter {
     suspend fun performPayment(paymentId: UUID, transactionId: UUID, amount: Int, deadline: Long): PaymentResult
 
@@ -24,7 +31,7 @@ interface PaymentExternalSystemAdapter {
 }
 
 data class PaymentResult(
-    val outcome: PaymentOutcome,
+    val success: Boolean,
     val transactionId: UUID?,
     val reason: String,
     val sentAt: Long? = null,
