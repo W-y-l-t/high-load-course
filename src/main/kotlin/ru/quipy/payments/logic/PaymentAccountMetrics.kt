@@ -46,10 +46,10 @@ internal class PaymentAccountMetrics(
         Gauge.builder("payments.provider.concurrency.limit", properties) { it.parallelRequests.toDouble() }
             .description("Provider account concurrency limit")
             .tags(tags).strongReference(true).register(registry)
-        Gauge.builder("payments.provider.timeout.seconds", timeoutPolicy) { it.maxRequestTimeout.toMillis() / 1_000.0 }
+        Gauge.builder("payments.provider.timeout.seconds", timeoutPolicy) { it.maxServerTimeout.toMillis() / 1_000.0 }
             .description("Maximum timeout sent to the provider in seconds")
             .tags(tags.and("source", "provider")).strongReference(true).register(registry)
-        Gauge.builder("payments.provider.timeout.seconds", timeoutPolicy) { it.maxRequestTimeout.toMillis() / 1_000.0 }
+        Gauge.builder("payments.provider.timeout.seconds", timeoutPolicy) { it.maxCallTimeout.toMillis() / 1_000.0 }
             .description("Maximum JDK HTTP request timeout in seconds")
             .tags(tags.and("source", "client")).strongReference(true).register(registry)
     }

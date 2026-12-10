@@ -41,6 +41,12 @@ class PaymentAccountsConfig {
     @Value("\${payment.provider.max-concurrent-calls}")
     var maxConcurrentCalls: Int = 0
 
+    @Value("\${payment.provider.server-timeout-ms}")
+    private var serverTimeoutMillis: Long = 0
+
+    @Value("\${payment.provider.call-timeout-ms}")
+    private var callTimeoutMillis: Long = 0
+
     @Bean
     fun accountAdapters(meterRegistry: MeterRegistry): List<PaymentExternalSystemAdapter> {
         require(maxConcurrentCalls > 0) { "Payment HTTP concurrency must be positive" }
@@ -67,6 +73,8 @@ class PaymentAccountsConfig {
                     token,
                     meterRegistry,
                     maxConcurrentCalls,
+                    serverTimeoutMillis,
+                    callTimeoutMillis,
                 )
             }
     }

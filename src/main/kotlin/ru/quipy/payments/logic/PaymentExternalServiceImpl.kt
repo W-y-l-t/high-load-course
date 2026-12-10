@@ -38,6 +38,8 @@ class PaymentExternalSystemAdapterImpl(
     token: String,
     meterRegistry: MeterRegistry,
     maxConcurrentCalls: Int,
+    serverTimeoutMillis: Long,
+    callTimeoutMillis: Long,
 ) : PaymentExternalSystemAdapter {
     companion object {
         private val logger = LoggerFactory.getLogger(PaymentExternalSystemAdapterImpl::class.java)
@@ -50,7 +52,7 @@ class PaymentExternalSystemAdapterImpl(
 
     private val endpoint = "http://$paymentProviderHostPort/external/process" +
         "?serviceName=${encode(account.serviceName)}&accountName=${encode(account.accountName)}&token=${encode(token)}"
-    private val timeoutPolicy = PaymentTimeoutPolicy(account.averageProcessingTime)
+    private val timeoutPolicy = PaymentTimeoutPolicy(serverTimeoutMillis, callTimeoutMillis)
     private val concurrencyLimit = minOf(account.parallelRequests, maxConcurrentCalls)
     private val concurrentRequests = Semaphore(concurrencyLimit)
     private val accountMetrics = PaymentAccountMetrics(account, meterRegistry, timeoutPolicy, concurrencyLimit)
@@ -109,11 +111,12 @@ class PaymentExternalSystemAdapterImpl(
             } ?: return null
 
             val remainingMillis = deadline - now()
-            if (remainingMillis <= 0) return null
-            val timeout = timeoutPolicy.providerTimeout(remainingMillis)
-            val uri = URI.create("$endpoint&transactionId=$transactionId&paymentId=$paymentId&amount=$amount&timeout=$timeout")
+            val callTimeout = timeoutPolicy.callTimeout(remainingMillis)
+            val providerTimeout = timeoutPolicy.providerTimeout(callTimeout)
+            if (providerTimeout.toMillis() <= 0) return null
+            val uri = URI.create("$endpoint&transactionId=$transactionId&paymentId=$paymentId&amount=$amount&timeout=$providerTimeout")
             val request = HttpRequest.newBuilder(uri)
-                .timeout(timeout)
+                .timeout(callTimeout)
                 .POST(HttpRequest.BodyPublishers.noBody())
                 .build()
 
@@ -123,7 +126,7 @@ class PaymentExternalSystemAdapterImpl(
             try {
                 val response = accountMetrics.observeRequest(isRetry) {
                     requestMetrics.paymentOutgoing.increment()
-                    val raw = withTimeoutOrNull(timeout.toMillis()) { execute(request) }
+                    val raw = withTimeoutOrNull(callTimeout.toMillis()) { execute(request) }
                         ?: throw HttpTimeoutException("Payment request timed out")
                     val body = mapper.readValue(raw.body(), ExternalSysResponse::class.java)
                     if (body.transactionId != transactionId.toString() || body.paymentId != paymentId.toString()) {
