@@ -69,7 +69,7 @@ class PaymentAccountsConfig {
 
         val serverTimeout = serverTimeoutMillis
             ?: accounts.maxOf { it.averageProcessingTime.multipliedBy(2).toMillis() }
-        val callTimeout = callTimeoutMillis ?: (serverTimeout + 300)
+        val callTimeout = callTimeoutMillis ?: (serverTimeout + 4000)
 
         return accounts.map {
             PaymentExternalSystemAdapterImpl(
