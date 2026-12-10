@@ -42,10 +42,10 @@ class PaymentAccountsConfig {
     var maxConcurrentCalls: Int = 0
 
     @Value("\${payment.provider.server-timeout-ms}")
-    private var serverTimeoutMillis: Long = 0
+    private var serverTimeoutMillis: Long? = null
 
     @Value("\${payment.provider.call-timeout-ms}")
-    private var callTimeoutMillis: Long = 0
+    private var callTimeoutMillis: Long? = null
 
     @Bean
     fun accountAdapters(meterRegistry: MeterRegistry): List<PaymentExternalSystemAdapter> {
@@ -58,24 +58,30 @@ class PaymentAccountsConfig {
         val resp = javaClient.send(request, HttpResponse.BodyHandlers.ofString())
 
         println("\nPayment accounts list:")
-        return mapper.readValue<List<PaymentAccountProperties>>(
+        val accounts = mapper.readValue<List<PaymentAccountProperties>>(
             resp.body(),
             mapper.typeFactory.constructCollectionType(List::class.java, PaymentAccountProperties::class.java)
         )
             .filter { it.accountName in allowedAccounts }
             .map { it.copy(enabled = true) }
             .onEach(::println)
-            .map {
-                PaymentExternalSystemAdapterImpl(
-                    it,
-                    javaClient,
-                    paymentProviderHostPort,
-                    token,
-                    meterRegistry,
-                    maxConcurrentCalls,
-                    serverTimeoutMillis,
-                    callTimeoutMillis,
-                )
-            }
+        if (accounts.isEmpty()) return emptyList()
+
+        val serverTimeout = serverTimeoutMillis
+            ?: accounts.maxOf { it.averageProcessingTime.multipliedBy(2).toMillis() }
+        val callTimeout = callTimeoutMillis ?: (serverTimeout + 300)
+
+        return accounts.map {
+            PaymentExternalSystemAdapterImpl(
+                it,
+                javaClient,
+                paymentProviderHostPort,
+                token,
+                meterRegistry,
+                maxConcurrentCalls,
+                serverTimeout,
+                callTimeout,
+            )
+        }
     }
 }
