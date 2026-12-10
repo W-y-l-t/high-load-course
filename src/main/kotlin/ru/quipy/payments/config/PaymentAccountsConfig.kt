@@ -7,20 +7,22 @@ import io.micrometer.core.instrument.MeterRegistry
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
-import ru.quipy.core.EventSourcingService
-import ru.quipy.payments.api.PaymentAggregate
 import ru.quipy.payments.logic.*
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.time.Duration
 import java.util.*
 
 
 @Configuration
 class PaymentAccountsConfig {
     companion object {
-        private val javaClient = HttpClient.newBuilder().build()
+        private val javaClient = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .version(HttpClient.Version.HTTP_2)
+            .build()
         private val mapper = ObjectMapper().registerKotlinModule().registerModules(JavaTimeModule())
     }
 
@@ -36,15 +38,18 @@ class PaymentAccountsConfig {
     @Value("#{'\${payment.accounts}'.split(',')}")
     lateinit var allowedAccounts: List<String>
 
+    @Value("\${payment.provider.max-concurrent-calls}")
+    var maxConcurrentCalls: Int = 0
+
     @Value("\${payment.provider.server-timeout-ms}")
-    var serverTimeoutMillis: Long = 0
+    private var serverTimeoutMillis: Long? = null
 
     @Value("\${payment.provider.call-timeout-ms}")
-    var callTimeoutMillis: Long = 0
+    private var callTimeoutMillis: Long? = null
 
     @Bean
-    fun accountAdapters(paymentService: EventSourcingService<UUID, PaymentAggregate, PaymentAggregateState>, meterRegistry: MeterRegistry): List<PaymentExternalSystemAdapter> {
-        val timeoutPolicy = PaymentTimeoutPolicy(serverTimeoutMillis, callTimeoutMillis)
+    fun accountAdapters(meterRegistry: MeterRegistry): List<PaymentExternalSystemAdapter> {
+        require(maxConcurrentCalls > 0) { "Payment HTTP concurrency must be positive" }
         val request = HttpRequest.newBuilder()
             .uri(URI("http://${paymentProviderHostPort}/external/accounts?serviceName=$serviceName&token=$token"))
             .GET()
@@ -53,22 +58,30 @@ class PaymentAccountsConfig {
         val resp = javaClient.send(request, HttpResponse.BodyHandlers.ofString())
 
         println("\nPayment accounts list:")
-        return mapper.readValue<List<PaymentAccountProperties>>(
+        val accounts = mapper.readValue<List<PaymentAccountProperties>>(
             resp.body(),
             mapper.typeFactory.constructCollectionType(List::class.java, PaymentAccountProperties::class.java)
         )
             .filter { it.accountName in allowedAccounts }
             .map { it.copy(enabled = true) }
             .onEach(::println)
-            .map {
-                PaymentExternalSystemAdapterImpl(
-                    it,
-                    paymentService,
-                    paymentProviderHostPort,
-                    token,
-                    meterRegistry,
-                    timeoutPolicy,
-                )
-            }
+        if (accounts.isEmpty()) return emptyList()
+
+        val serverTimeout = serverTimeoutMillis
+            ?: accounts.maxOf { it.averageProcessingTime.multipliedBy(2).toMillis() }
+        val callTimeout = callTimeoutMillis ?: (serverTimeout + 300)
+
+        return accounts.map {
+            PaymentExternalSystemAdapterImpl(
+                it,
+                javaClient,
+                paymentProviderHostPort,
+                token,
+                meterRegistry,
+                maxConcurrentCalls,
+                serverTimeout,
+                callTimeout,
+            )
+        }
     }
 }
