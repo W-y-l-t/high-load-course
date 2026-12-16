@@ -46,9 +46,6 @@ class PaymentAccountsConfig {
     @Value("#{'\${payment.accounts}'.split(',')}")
     lateinit var allowedAccounts: List<String>
 
-    @Value("\${payment.provider.max-concurrent-calls}")
-    var maxConcurrentCalls: Int = 0
-
     @Value("\${payment.provider.server-timeout-ms}")
     private var serverTimeoutMillis: Long? = null
 
@@ -57,7 +54,6 @@ class PaymentAccountsConfig {
 
     @Bean
     fun accountAdapters(meterRegistry: MeterRegistry): List<PaymentExternalSystemAdapter> {
-        require(maxConcurrentCalls > 0) { "Payment HTTP concurrency must be positive" }
         val api = "http://$paymentProviderHostPort/external"
         val credentials = "serviceName=${encode(serviceName)}&token=${encode(token)}"
         val request = HttpRequest.newBuilder()
@@ -78,7 +74,6 @@ class PaymentAccountsConfig {
                     javaClient,
                     "$api/process?$credentials&accountName=${encode(it.accountName)}",
                     meterRegistry,
-                    maxConcurrentCalls,
                     PaymentTimeoutPolicy(it.averageProcessingTime, serverTimeoutMillis, callTimeoutMillis),
                 )
             }

@@ -31,7 +31,6 @@ internal class PaymentExternalSystemAdapterImpl(
     private val client: HttpClient,
     private val endpoint: String,
     meterRegistry: MeterRegistry,
-    maxConcurrentCalls: Int,
     private val timeouts: PaymentTimeoutPolicy,
 ) : PaymentExternalSystemAdapter {
     companion object {
@@ -41,19 +40,18 @@ internal class PaymentExternalSystemAdapterImpl(
         private val retryBackoffMillis = longArrayOf(200, 400, 800)
     }
 
-    private val concurrencyLimit = minOf(account.parallelRequests, maxConcurrentCalls)
-    private val window = Semaphore(concurrencyLimit)
+    private val window = Semaphore(account.parallelRequests)
     private val requestRateLimiter = SlidingWindowRateLimiter(account.rateLimitPerSec.toLong(), rateWindow)
     private val outboundRateLimiter = SlidingWindowRateLimiter(account.rateLimitPerSec.toLong(), rateWindow)
     private val metrics = PaymentAccountMetrics(account, meterRegistry, timeouts)
     private val dispatcher = Executors.newSingleThreadScheduledExecutor(NamedThreadFactory("dispatch-${account.accountName}"))
     private val activeCalls = ConcurrentHashMap.newKeySet<CompletableFuture<HttpResponse<ByteArray>>>()
     private val averageMillis = account.averageProcessingTime.toMillis().coerceAtLeast(1)
-    private val throughputPerMillis = minOf(account.rateLimitPerSec / 1000.0, concurrencyLimit.toDouble() / averageMillis)
+    private val throughputPerMillis = minOf(account.rateLimitPerSec / 1000.0, account.parallelRequests.toDouble() / averageMillis)
 
     override fun reserveAdmissionDelayNanos(deadline: Long, pending: Int): Long? {
         val receivedAt = now()
-        if (deadline <= receivedAt || concurrencyLimit <= 0) return null
+        if (deadline <= receivedAt || account.parallelRequests <= 0) return null
         val budgetMillis = timeouts.latestStart(deadline) - receivedAt - averageMillis
         if (budgetMillis <= 0) return null
         val capacity = (budgetMillis * throughputPerMillis).toInt().coerceAtLeast(1)
