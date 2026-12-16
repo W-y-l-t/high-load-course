@@ -12,8 +12,8 @@ internal class PaymentTimeoutPolicy(
     private val responseBudget = maxCallTimeout.minus(maxServerTimeout)
 
     init {
-        require(maxServerTimeout.toMillis() > 0 && responseBudget.toMillis() > 0) {
-            "Call timeout must exceed the positive server timeout"
+        require(maxServerTimeout.toMillis() > 0 && responseBudget.toMillis() >= 0) {
+            "Call timeout must be greater than or equal to the positive server timeout"
         }
     }
 
