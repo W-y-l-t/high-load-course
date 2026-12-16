@@ -78,7 +78,6 @@ class APIController(
         } catch (e: RejectedExecutionException) {
             rejectedPayments.increment()
             logger.debug("Payment admission rejected: {}", e.message)
-            // Bombardier expects the next attempt's Unix timestamp in milliseconds.
             val retryAt = System.currentTimeMillis() + 100L
             val response = ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                 .header(HttpHeaders.RETRY_AFTER, retryAt.toString())

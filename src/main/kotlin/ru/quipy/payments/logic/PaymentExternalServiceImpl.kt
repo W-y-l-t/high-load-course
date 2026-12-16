@@ -59,7 +59,6 @@ internal class PaymentExternalSystemAdapterImpl(
         val capacity = (budgetMillis * throughputPerMillis).toInt().coerceAtLeast(1)
         if (pending >= capacity) return null
 
-        // Absorb at most one incoming burst and leave time for the payment itself.
         val waitMillis = minOf(rateWindow.toMillis(), budgetMillis)
         return requestRateLimiter.reserveDelayNanos(TimeUnit.MILLISECONDS.toNanos(waitMillis))
     }
@@ -95,7 +94,6 @@ internal class PaymentExternalSystemAdapterImpl(
         }
     }
 
-    // Only this account's dispatcher waits for permits. HTTP completion releases the slot independently.
     private fun dispatch(payment: Payment, isRetry: Boolean): CompletableFuture<PaymentResult> {
         val latestStart = timeouts.latestStart(payment.deadline)
         if (dispatcher.isShutdown) return payment.skip(PROCESSING_CANCELLED)
@@ -130,7 +128,6 @@ internal class PaymentExternalSystemAdapterImpl(
         activeCalls.add(call)
         if (dispatcher.isShutdown) call.cancel(true)
 
-        // Keep a handle to the original exchange so a stalled response body can be cancelled too.
         return call.copy().orTimeout(callTimeout.toMillis(), TimeUnit.MILLISECONDS)
             .thenApply { payment.result(decodeResponse(payment, it), sentAt) }
             .exceptionally { failure ->

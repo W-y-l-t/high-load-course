@@ -29,7 +29,6 @@ class OrderPayer(
     @Volatile
     private var stopping = false
 
-    // Each accepted payment owns one slot through its final write, including all HTTP attempts.
     private val slots = Semaphore(maxPending)
     private val admissionTimer = Executors.newSingleThreadScheduledExecutor(NamedThreadFactory("payment-admission"))
     private val paymentExecutor = ThreadPoolExecutor(
@@ -83,7 +82,6 @@ class OrderPayer(
     private fun waitForAdmission(delayNanos: Long): CompletableFuture<Unit> {
         if (delayNanos == 0L) return CompletableFuture.completedFuture(Unit)
 
-        // The payment owns a slot while waiting. The timer only signals readiness for JDBC.
         val ready = CompletableFuture<Unit>()
         admissionTimer.schedule({ ready.complete(Unit) }, delayNanos, TimeUnit.NANOSECONDS)
         metrics.deferred()
@@ -104,7 +102,6 @@ class OrderPayer(
 
     @PreDestroy
     fun stop() {
-        // Keep the database executor available while outstanding calls finish.
         stopping = true
         try {
             if (!slots.tryAcquire(maxPending, 30, TimeUnit.SECONDS)) {

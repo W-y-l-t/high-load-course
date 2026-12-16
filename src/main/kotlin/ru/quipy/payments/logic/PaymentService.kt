@@ -9,7 +9,6 @@ interface PaymentService {
 }
 
 interface PaymentExternalSystemAdapter : AutoCloseable {
-    /** Returns the delay before starting the payment, or null if it cannot be admitted. */
     fun reserveAdmissionDelayNanos(deadline: Long, pending: Int): Long?
 
     fun performPayment(paymentId: UUID, amount: Int, deadline: Long): CompletableFuture<PaymentResult>

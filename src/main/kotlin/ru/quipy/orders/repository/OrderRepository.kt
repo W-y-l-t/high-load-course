@@ -41,7 +41,6 @@ class OrderRepository {
         submit: (Order, UUID) -> CompletableFuture<Long>,
     ): CompletableFuture<PaymentSubmissionDto> {
         val stored = orderCache.getIfPresent(orderId) ?: throw IllegalArgumentException("No such order $orderId")
-        // Concurrent requests for one order share the same receipt. Only enqueueing happens under the lock.
         synchronized(stored) {
             stored.submission?.let { return it.receipt }
             val paymentId = UUID.randomUUID()
@@ -62,7 +61,6 @@ class OrderRepository {
             if (event.success) {
                 stored.order = stored.order.copy(status = OrderStatus.PAID)
             } else {
-                // A missing response leaves the charge uncertain. Keep its original receipt.
                 when (event.reason) {
                     DEADLINE.reason, CONNECTION_FAILED.reason, PROVIDER_RATE_LIMIT.reason,
                     PROVIDER_REJECTED.reason, TEMPORARY_ERROR.reason -> stored.resetPayment()

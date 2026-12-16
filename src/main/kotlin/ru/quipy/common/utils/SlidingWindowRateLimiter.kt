@@ -28,7 +28,6 @@ class SlidingWindowRateLimiter(
 
     override fun tick(): Boolean = reserveDelayNanos(0L) != null
 
-    // Reserve the earliest start without blocking the caller. A rejected request consumes no permit.
     fun reserveDelayNanos(maxWaitNanos: Long): Long? = lock.withLock {
         if (maxWaitNanos < 0 || waiters.isNotEmpty()) return null
         val now = System.nanoTime()
@@ -37,7 +36,6 @@ class SlidingWindowRateLimiter(
         val delay = windowNanos - (now - permits.peekFirst())
         if (delay > maxWaitNanos) return null
 
-        // The oldest slot can be reused exactly one window after its previous reservation.
         permits.removeFirst()
         permits.addLast(now + delay)
         delay

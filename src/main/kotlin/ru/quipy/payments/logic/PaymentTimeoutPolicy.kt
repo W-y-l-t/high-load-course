@@ -7,7 +7,6 @@ internal class PaymentTimeoutPolicy(
     serverTimeoutMillis: Long?,
     callTimeoutMillis: Long?,
 ) {
-    // Allow for scheduling delays at the provider.
     private val marginMillis = maxOf(300L, averageProcessingTime.toMillis() / 10)
     val maxServerTimeout: Duration = serverTimeoutMillis?.let(Duration::ofMillis)
         ?: averageProcessingTime.multipliedBy(2).plusMillis(marginMillis)
