@@ -1,29 +1,46 @@
 package ru.quipy.payments.logic
 
 import java.time.Duration
-import java.util.*
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
 
 interface PaymentService {
-    /**
-     * Submit payment request to some external service.
-     */
-    fun submitPaymentRequest(paymentId: UUID, amount: Int, paymentStartedAt: Long, deadline: Long)
+    fun selectAccount(): PaymentExternalSystemAdapter?
 }
 
-/**
- * Adapter for external payment system. Represents the account in the external system.
- *
- * !!! You can extend the interface with additional methods if needed. !!!
+interface PaymentExternalSystemAdapter : AutoCloseable {
+    fun reserveAdmissionDelayNanos(deadline: Long, pending: Int): Long?
 
- */
-interface PaymentExternalSystemAdapter {
-    fun performPaymentAsync(paymentId: UUID, amount: Int, paymentStartedAt: Long, deadline: Long)
-
-    fun name(): String
+    fun performPayment(paymentId: UUID, amount: Int, deadline: Long): CompletableFuture<PaymentResult>
 
     fun price(): Int
 
     fun isEnabled(): Boolean
+}
+
+enum class PaymentOutcome {
+    SUCCESS,
+    DEADLINE,
+    TEMPORARY_ERROR,
+    PROVIDER_TIMEOUT,
+    PROVIDER_RATE_LIMIT,
+    PROVIDER_REJECTED,
+    CONNECTION_FAILED,
+    CLIENT_TIMEOUT,
+    RESPONSE_ERROR,
+    PROCESSING_CANCELLED,
+    PROCESSING_ERROR;
+
+    val reason = name.lowercase()
+}
+
+data class PaymentResult(
+    val transactionId: UUID,
+    val outcome: PaymentOutcome,
+    val sentAt: Long? = null,
+    val processedAt: Long = System.currentTimeMillis(),
+) {
+    val success: Boolean get() = outcome == PaymentOutcome.SUCCESS
 }
 
 /**
@@ -36,7 +53,7 @@ data class PaymentAccountProperties(
     val rateLimitPerSec: Int,
     val price: Int,
     val averageProcessingTime: Duration = Duration.ofSeconds(11),
-    val enabled: Boolean,
+    val enabled: Boolean = true,
 )
 
 /**

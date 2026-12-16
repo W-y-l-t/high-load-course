@@ -1,25 +1,27 @@
 package ru.quipy.payments.logic
 
-import java.io.InterruptedIOException
-import java.net.SocketTimeoutException
 import java.time.Duration
 
-data class PaymentTimeoutPolicy(val serverMillis: Long, val callMillis: Long) {
+internal class PaymentTimeoutPolicy(
+    averageProcessingTime: Duration,
+    serverTimeoutMillis: Long?,
+    callTimeoutMillis: Long?,
+) {
+    private val marginMillis = maxOf(300L, averageProcessingTime.toMillis() / 10)
+    val maxServerTimeout: Duration = serverTimeoutMillis?.let(Duration::ofMillis)
+        ?: averageProcessingTime.multipliedBy(2).plusMillis(marginMillis)
+    val maxCallTimeout: Duration = callTimeoutMillis?.let(Duration::ofMillis) ?: maxServerTimeout
+    private val responseBudget = maxCallTimeout.minus(maxServerTimeout)
+
     init {
-        require(serverMillis > 0 && callMillis > serverMillis) { "Call timeout must exceed the positive server timeout" }
+        require(maxServerTimeout.toMillis() > 0 && responseBudget.toMillis() >= 0) {
+            "Call timeout must be greater than or equal to the positive server timeout"
+        }
     }
 
-    val providerTimeout: String = Duration.ofMillis(serverMillis).toString()
-    val maxAttempts = 4
+    fun latestStart(deadline: Long): Long = deadline - responseBudget.toMillis()
 
+    fun callTimeout(remainingMillis: Long): Duration = minOf(maxCallTimeout, Duration.ofMillis(remainingMillis))
 
-    fun latestStart(deadline: Long): Long = deadline - callMillis - 200
+    fun providerTimeout(callTimeout: Duration): Duration = callTimeout.minus(responseBudget)
 }
-
-internal data class PaymentProviderResponse(val body: ExternalSysResponse, val status: Int) {
-    val isTimeout: Boolean
-        get() = status == 408 && !body.result && body.message == "Timeout"
-}
-
-internal fun isPaymentRequestTimeout(error: Exception): Boolean =
-    error is SocketTimeoutException || (error is InterruptedIOException && error.message == "timeout")

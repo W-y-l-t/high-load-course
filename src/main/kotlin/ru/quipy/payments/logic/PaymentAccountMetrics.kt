@@ -4,14 +4,17 @@ import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.Tags
 import io.micrometer.core.instrument.Timer
+import ru.quipy.common.utils.RequestMetrics
+import ru.quipy.payments.logic.PaymentOutcome.*
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-class PaymentAccountMetrics(
+internal class PaymentAccountMetrics(
     properties: PaymentAccountProperties,
     registry: MeterRegistry,
     timeoutPolicy: PaymentTimeoutPolicy,
 ) {
+    private val requests = RequestMetrics(registry)
     private val inFlight = AtomicInteger()
     private val limit = properties.parallelRequests
     private val tags = Tags.of("service", properties.serviceName, "accountName", properties.accountName)
@@ -35,35 +38,33 @@ class PaymentAccountMetrics(
         Gauge.builder("payments.provider.concurrency.limit", properties) { it.parallelRequests.toDouble() }
             .description("Provider account concurrency limit")
             .tags(tags).strongReference(true).register(registry)
-        Gauge.builder("payments.provider.timeout.seconds", timeoutPolicy) { it.serverMillis / 1_000.0 }
+        Gauge.builder("payments.provider.timeout.seconds", timeoutPolicy) { it.maxServerTimeout.toMillis() / 1_000.0 }
             .description("Configured per-attempt timeout in seconds")
             .tags(tags.and("source", "provider")).strongReference(true).register(registry)
-        Gauge.builder("payments.provider.timeout.seconds", timeoutPolicy) { it.callMillis / 1_000.0 }
+        Gauge.builder("payments.provider.timeout.seconds", timeoutPolicy) { it.maxCallTimeout.toMillis() / 1_000.0 }
             .description("Configured per-attempt timeout in seconds")
             .tags(tags.and("source", "client")).strongReference(true).register(registry)
     }
 
-    internal fun observeRequest(isRetry: Boolean, request: () -> PaymentProviderResponse): PaymentProviderResponse {
+    fun started(isRetry: Boolean) {
         if (inFlight.incrementAndGet() > limit) exceeded.increment()
-        val startedAt = System.nanoTime()
-        var outcome = "error"
-        try {
-            if (isRetry) retries.increment()
-            val response = request()
-            outcome = when {
-                response.body.result -> "success"
-                response.isTimeout -> "provider_timeout"
-                else -> "failure"
-            }
-            if (response.body.result) succeeded.increment() else failed.increment()
-            return response
-        } catch (e: Exception) {
-            if (isPaymentRequestTimeout(e)) outcome = "client_timeout"
-            errors.increment()
-            throw e
-        } finally {
-            inFlight.decrementAndGet()
-            durations.getValue(outcome).record(System.nanoTime() - startedAt, TimeUnit.NANOSECONDS)
+        if (isRetry) retries.increment()
+        requests.paymentOutgoing.increment()
+    }
+
+    fun finished(outcome: PaymentOutcome, elapsedNanos: Long) {
+        inFlight.decrementAndGet()
+        requests.served.increment()
+        val durationTag = when (outcome) {
+            SUCCESS, PROVIDER_TIMEOUT, CLIENT_TIMEOUT -> outcome.reason
+            CONNECTION_FAILED, RESPONSE_ERROR, PROCESSING_CANCELLED -> "error"
+            else -> "failure"
         }
+        when (durationTag) {
+            "success" -> succeeded.increment()
+            "error", "client_timeout" -> errors.increment()
+            else -> failed.increment()
+        }
+        durations.getValue(durationTag).record(elapsedNanos, TimeUnit.NANOSECONDS)
     }
 }

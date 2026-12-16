@@ -1,83 +1,118 @@
 package ru.quipy.payments.logic
 
-import org.slf4j.Logger
+import jakarta.annotation.PreDestroy
 import org.slf4j.LoggerFactory
-import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
-import ru.quipy.common.utils.*
+import ru.quipy.common.utils.NamedThreadFactory
 import ru.quipy.core.EventSourcingService
 import ru.quipy.payments.api.PaymentAggregate
-import java.util.*
+import java.time.Duration
+import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.Semaphore
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 @Service
 class OrderPayer(
-    executorMetrics: PaymentExecutorMetrics,
+    private val paymentESService: EventSourcingService<UUID, PaymentAggregate, PaymentAggregateState>,
+    private val paymentService: PaymentService,
+    private val metrics: PaymentExecutorMetrics,
     @Value("\${payment.executor.threads}") threads: Int,
-    @Value("\${payment.executor.queue-capacity}") queueCapacity: Int,
-    @Value("\${payment.average-processing-time-ms:1000}") private val averageProcessingTimeMs: Long,
-    @Value("\${payment.rate-limit-per-sec:110}") private val rateLimitPerSec: Int,
+    @param:Value("\${payment.max-pending}") private val maxPending: Int,
 ) {
+    private val logger = LoggerFactory.getLogger(OrderPayer::class.java)
+    @Volatile
+    private var stopping = false
 
-    companion object {
-        val logger: Logger = LoggerFactory.getLogger(OrderPayer::class.java)
-    }
-
-    @Autowired
-    private lateinit var paymentESService: EventSourcingService<UUID, PaymentAggregate, PaymentAggregateState>
-
-    @Autowired
-    private lateinit var paymentService: PaymentService
-
-    private val requestRateLimiter = TokenBucketRateLimiter(
-        rate = 11,
-        bucketMaxCapacity = 120,
-        window = 100,
-        timeUnit = TimeUnit.MILLISECONDS,
-    )
-    // LeakingBucketRateLimiter(11, Duration.ofMillis(1000), 12) // SlidingWindowRateLimiter(12, Duration.ofMillis(1000)) // TokenBucketRateLimiter(11, 11, 1, TimeUnit.SECONDS)
-//    private val requestRateLimiter = CompositeRateLimiter(
-//        SlidingWindowRateLimiter(15, Duration.ofMillis(1000)),
-//        LeakingBucketRateLimiter(11, Duration.ofMillis(1000), 11)) // TokenBucketRateLimiter(11, 12, 1, TimeUnit.SECONDS) // FixedWindowRateLimiter(11, 1, TimeUnit.SECONDS) // LeakingBucketRateLimiter(11, Duration.ofMillis(1000), 11)
-        // TokenBucketRateLimiter(11, 19, 1, TimeUnit.SECONDS) // LeakingBucketRateLimiter(11, Duration.ofMillis(1000), 11)
-// SlidingWindowRateLimiter(11, Duration.ofMillis(1000))
+    private val slots = Semaphore(maxPending)
+    private val admissionTimer = Executors.newSingleThreadScheduledExecutor(NamedThreadFactory("payment-admission"))
     private val paymentExecutor = ThreadPoolExecutor(
         threads,
         threads,
         0L,
         TimeUnit.MILLISECONDS,
-        ArrayBlockingQueue(queueCapacity),
+        ArrayBlockingQueue(maxPending),
         NamedThreadFactory("payment-submission-executor"),
         ThreadPoolExecutor.AbortPolicy()
     )
 
     init {
-        executorMetrics.bindTo(paymentExecutor)
+        metrics.bindTo(paymentExecutor) { maxPending - slots.availablePermits() }
     }
 
-    fun processPayment(orderId: UUID, amount: Int, paymentId: UUID, deadline: Long): Long {
-        val createdAt = System.currentTimeMillis()
-        if (!requestRateLimiter.tick()) {
-            logger.info("!!! incoming rate limiter")
-            throw RejectedExecutionException()
+    fun processPayment(orderId: UUID, amount: Int, paymentId: UUID, deadline: Long): CompletableFuture<Long> {
+        val createdAt = now()
+        val account = paymentService.selectAccount() ?: throw RejectedExecutionException("no_account")
+        val delayNanos = reserve(account, deadline)
+
+        val accepted = try {
+            waitForAdmission(delayNanos).thenApplyAsync({
+                paymentESService.create { it.create(paymentId, orderId, amount) }
+                createdAt
+            }, paymentExecutor)
+        } catch (e: RejectedExecutionException) {
+            slots.release()
+            throw e
         }
 
-        paymentExecutor.submit {
-            val createdEvent = paymentESService.create {
-                it.create(
-                    paymentId,
-                    orderId,
-                    amount
-                )
+        accepted.thenCompose { account.performPayment(paymentId, amount, deadline) }
+            .thenAcceptAsync({ result -> saveResult(paymentId, createdAt, result) }, paymentExecutor)
+            .whenComplete { _, error ->
+                slots.release()
+                if (error != null) logger.error("Payment {} failed", paymentId, error)
             }
-            logger.trace("Payment ${createdEvent.paymentId} for order $orderId created.")
 
-            paymentService.submitPaymentRequest(paymentId, amount, createdAt, deadline)
+        return accepted
+    }
+
+    @Synchronized
+    private fun reserve(account: PaymentExternalSystemAdapter, deadline: Long): Long {
+        val pending = maxPending - slots.availablePermits()
+        if (stopping || pending >= maxPending) throw RejectedExecutionException("capacity")
+        val delay = account.reserveAdmissionDelayNanos(deadline, pending) ?: throw RejectedExecutionException("admission")
+        if (!slots.tryAcquire()) throw RejectedExecutionException("capacity")
+        return delay
+    }
+
+    private fun waitForAdmission(delayNanos: Long): CompletableFuture<Unit> {
+        if (delayNanos == 0L) return CompletableFuture.completedFuture(Unit)
+
+        val ready = CompletableFuture<Unit>()
+        admissionTimer.schedule({ ready.complete(Unit) }, delayNanos, TimeUnit.NANOSECONDS)
+        metrics.deferred()
+        return ready
+    }
+
+    private fun saveResult(paymentId: UUID, createdAt: Long, result: PaymentResult) {
+        paymentESService.update(paymentId) {
+            it.logProcessing(
+                result.success, result.processedAt, result.transactionId, result.outcome.reason,
+                sentAt = result.sentAt,
+                timeBeforeSend = result.sentAt?.let { time ->
+                    Duration.ofMillis((time - createdAt).coerceAtLeast(0))
+                },
+            )
         }
-        return createdAt
+    }
+
+    @PreDestroy
+    fun stop() {
+        stopping = true
+        try {
+            if (!slots.tryAcquire(maxPending, 30, TimeUnit.SECONDS)) {
+                paymentService.selectAccount()?.close()
+                if (!slots.tryAcquire(maxPending, 5, TimeUnit.SECONDS)) {
+                    logger.warn("Stopping with {} unfinished payments", maxPending - slots.availablePermits())
+                }
+            }
+        } finally {
+            admissionTimer.shutdown()
+            paymentExecutor.shutdown()
+        }
     }
 }

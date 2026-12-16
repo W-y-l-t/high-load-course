@@ -25,10 +25,13 @@ fun PaymentAggregateState.logProcessing(
     success: Boolean,
     processedAt: Long,
     transactionId: UUID? = null,
-    reason: String? = null
+    reason: String? = null,
+    sentAt: Long? = null,
+    timeBeforeSend: Duration? = null,
 ): PaymentProcessedEvent {
-    val submittedAt = this.submissions[transactionId ?: UUID.randomUUID()]?.timeStarted ?: 0
-    val spentInQueueDuration = this.submissions[transactionId ?: UUID.randomUUID()]?.spentInQueue ?: Duration.ofMillis(0)
+    val submission = transactionId?.let(submissions::get)
+    val submittedAt = submission?.timeStarted ?: sentAt ?: 0
+    val spentInQueueDuration = submission?.spentInQueue ?: timeBeforeSend ?: Duration.ZERO
 
     return PaymentProcessedEvent(
         this.getId(), success, this.orderId, submittedAt, processedAt, this.amount!!, transactionId, reason, spentInQueueDuration

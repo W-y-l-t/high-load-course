@@ -26,8 +26,19 @@ class SlidingWindowRateLimiter(
 
     private class Waiter(val deadline: Long, val arrivalOrder: Long)
 
-    override fun tick(): Boolean = lock.withLock {
-        waiters.isEmpty() && tryAcquire(System.nanoTime())
+    override fun tick(): Boolean = reserveDelayNanos(0L) != null
+
+    fun reserveDelayNanos(maxWaitNanos: Long): Long? = lock.withLock {
+        if (maxWaitNanos < 0 || waiters.isNotEmpty()) return null
+        val now = System.nanoTime()
+        if (tryAcquire(now)) return 0L
+
+        val delay = windowNanos - (now - permits.peekFirst())
+        if (delay > maxWaitNanos) return null
+
+        permits.removeFirst()
+        permits.addLast(now + delay)
+        delay
     }
 
     fun tryTickBefore(deadline: Long): Boolean {

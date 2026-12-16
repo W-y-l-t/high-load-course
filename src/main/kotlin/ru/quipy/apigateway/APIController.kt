@@ -12,6 +12,7 @@ import ru.quipy.common.utils.RequestMetrics
 import ru.quipy.orders.repository.OrderRepository
 import ru.quipy.payments.logic.OrderPayer
 import java.util.*
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.RejectedExecutionException
 
 @RestController
@@ -64,24 +65,29 @@ class APIController(
     }
 
     @PostMapping("/orders/{orderId}/payment")
-    fun payOrder(@PathVariable orderId: UUID, @RequestParam deadline: Long): ResponseEntity<*> {
+    fun payOrder(
+        @PathVariable orderId: UUID,
+        @RequestParam deadline: Long,
+    ): CompletableFuture<ResponseEntity<PaymentSubmissionDto>> {
         requestMetrics.incoming.increment()
 
-        val paymentId = UUID.randomUUID()
-        val order = orderRepository.findById(orderId) ?: throw IllegalArgumentException("No such order $orderId")
-
-        val createdAt = try {
-            orderPayer.processPayment(orderId, order.price, paymentId, deadline)
+        val accepted = try {
+            orderRepository.submitPayment(orderId) { order, paymentId ->
+                orderPayer.processPayment(orderId, order.price, paymentId, deadline)
+            }
         } catch (e: RejectedExecutionException) {
             rejectedPayments.increment()
-            logger.warn("Payment admission rejected; returning HTTP 429")
-            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
-                .header(HttpHeaders.RETRY_AFTER, deadline.toString())
-                .build<Void>()
+            logger.debug("Payment admission rejected: {}", e.message)
+            val retryAt = System.currentTimeMillis() + 100L
+            val response = ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, retryAt.toString())
+                .build<PaymentSubmissionDto>()
+            return CompletableFuture.completedFuture(response)
         }
 
-        orderRepository.save(order.copy(status = OrderStatus.PAYMENT_IN_PROGRESS))
-        return ResponseEntity.ok(PaymentSubmissionDto(createdAt, paymentId))
+        return accepted.thenApply { ResponseEntity.ok(it) }.exceptionally {
+            ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build()
+        }
     }
 
     class PaymentSubmissionDto(
