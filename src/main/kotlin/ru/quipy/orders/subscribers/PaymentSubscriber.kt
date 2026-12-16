@@ -1,30 +1,21 @@
 package ru.quipy.orders.subscribers
 
 import jakarta.annotation.PostConstruct
-import org.slf4j.Logger
 import org.slf4j.LoggerFactory
-import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Service
-import ru.quipy.OnlineShopApplication.Companion.appExecutor
 import ru.quipy.orders.repository.OrderRepository
 import ru.quipy.payments.api.PaymentAggregate
 import ru.quipy.payments.api.PaymentProcessedEvent
 import ru.quipy.streams.AggregateSubscriptionsManager
 import ru.quipy.streams.annotation.RetryConf
 import ru.quipy.streams.annotation.RetryFailedStrategy
-import java.time.Duration
 
 @Service
-class PaymentSubscriber {
-
-    val logger: Logger = LoggerFactory.getLogger(PaymentSubscriber::class.java)
-
-
-    @Autowired
-    lateinit var subscriptionsManager: AggregateSubscriptionsManager
-
-    @Autowired
-    private lateinit var orderRepository: OrderRepository
+class PaymentSubscriber(
+    private val subscriptionsManager: AggregateSubscriptionsManager,
+    private val orderRepository: OrderRepository,
+) {
+    private val logger = LoggerFactory.getLogger(PaymentSubscriber::class.java)
 
     @PostConstruct
     fun init() {
@@ -34,13 +25,13 @@ class PaymentSubscriber {
             retryConf = RetryConf(1, RetryFailedStrategy.SKIP_EVENT)
         ) {
             `when`(PaymentProcessedEvent::class) { event ->
-                appExecutor.submit {
+                orderRepository.paymentProcessed(event)
+                if (logger.isTraceEnabled) {
+                    val duration = if (event.submittedAt > 0) event.processedAt - event.submittedAt else null
                     logger.trace(
-                        "Payment results. OrderId ${event.orderId}, succeeded: ${event.success}, txId: ${event.transactionId}, reason: ${event.reason}, duration: ${
-                            Duration.ofMillis(
-                                event.createdAt - event.submittedAt
-                            ).toSeconds()
-                        }, spent in queue: ${event.spentInQueueDuration.toSeconds()}"
+                        "Payment result: order={}, success={}, txId={}, reason={}, durationMs={}, queueMs={}",
+                        event.orderId, event.success, event.transactionId, event.reason,
+                        duration, event.spentInQueueDuration.toMillis(),
                     )
                 }
             }

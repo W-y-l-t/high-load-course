@@ -1,14 +1,17 @@
 package ru.quipy.payments.logic
 
-import java.net.http.HttpTimeoutException
 import java.time.Duration
 
 internal class PaymentTimeoutPolicy(
-    serverTimeoutMillis: Long,
-    callTimeoutMillis: Long,
+    averageProcessingTime: Duration,
+    serverTimeoutMillis: Long?,
+    callTimeoutMillis: Long?,
 ) {
-    val maxServerTimeout: Duration = Duration.ofMillis(serverTimeoutMillis)
-    val maxCallTimeout: Duration = Duration.ofMillis(callTimeoutMillis)
+    // Allow for scheduling delays at the provider.
+    private val marginMillis = maxOf(300L, averageProcessingTime.toMillis() / 10)
+    val maxServerTimeout: Duration = serverTimeoutMillis?.let(Duration::ofMillis)
+        ?: averageProcessingTime.multipliedBy(2).plusMillis(marginMillis)
+    val maxCallTimeout: Duration = callTimeoutMillis?.let(Duration::ofMillis) ?: maxServerTimeout
     private val responseBudget = maxCallTimeout.minus(maxServerTimeout)
 
     init {
@@ -17,15 +20,9 @@ internal class PaymentTimeoutPolicy(
         }
     }
 
+    fun latestStart(deadline: Long): Long = deadline - responseBudget.toMillis()
+
     fun callTimeout(remainingMillis: Long): Duration = minOf(maxCallTimeout, Duration.ofMillis(remainingMillis))
 
     fun providerTimeout(callTimeout: Duration): Duration = callTimeout.minus(responseBudget)
 }
-
-internal data class PaymentProviderResponse(val body: ExternalSysResponse, val status: Int) {
-    val isTimeout: Boolean
-        get() = status == 408 && !body.result && body.message == "Timeout"
-}
-
-internal fun isPaymentRequestTimeout(error: Exception): Boolean =
-    error is HttpTimeoutException

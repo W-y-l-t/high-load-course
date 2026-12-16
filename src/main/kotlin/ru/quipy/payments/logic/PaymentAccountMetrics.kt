@@ -4,6 +4,8 @@ import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.Tags
 import io.micrometer.core.instrument.Timer
+import ru.quipy.common.utils.RequestMetrics
+import ru.quipy.payments.logic.PaymentOutcome.*
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -13,6 +15,7 @@ internal class PaymentAccountMetrics(
     timeoutPolicy: PaymentTimeoutPolicy,
     concurrencyLimit: Int,
 ) {
+    private val requests = RequestMetrics(registry)
     private val inFlight = AtomicInteger()
     private val limit = properties.parallelRequests
     private val tags = Tags.of("service", properties.serviceName, "accountName", properties.accountName)
@@ -54,34 +57,27 @@ internal class PaymentAccountMetrics(
             .tags(tags.and("source", "client")).strongReference(true).register(registry)
     }
 
-    fun recordAdmissionWait(nanos: Long) = admissionWait.record(nanos, TimeUnit.NANOSECONDS)
-
-    fun recordResponseTime(nanos: Long) = responseTime.record(nanos, TimeUnit.NANOSECONDS)
-
-    internal suspend fun observeRequest(isRetry: Boolean, request: suspend () -> PaymentProviderResponse): PaymentProviderResponse {
+    fun started(isRetry: Boolean, waitNanos: Long) {
         if (inFlight.incrementAndGet() > limit) exceeded.increment()
-        val startedAt = System.nanoTime()
-        var outcome = "error"
-        try {
-            if (isRetry) retries.increment()
-            val response = request()
-            outcome = when {
-                response.body.result -> "success"
-                response.isTimeout -> "provider_timeout"
-                else -> "failure"
-            }
-            if (response.body.result) succeeded.increment() else failed.increment()
-            return response
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            outcome = "client_timeout"
-            throw e
-        } catch (e: Exception) {
-            if (isPaymentRequestTimeout(e)) outcome = "client_timeout"
-            errors.increment()
-            throw e
-        } finally {
-            inFlight.decrementAndGet()
-            durations.getValue(outcome).record(System.nanoTime() - startedAt, TimeUnit.NANOSECONDS)
+        if (isRetry) retries.increment()
+        requests.paymentOutgoing.increment()
+        admissionWait.record(waitNanos, TimeUnit.NANOSECONDS)
+    }
+
+    fun finished(outcome: PaymentOutcome, elapsedNanos: Long) {
+        inFlight.decrementAndGet()
+        requests.served.increment()
+        val durationTag = when (outcome) {
+            SUCCESS, PROVIDER_TIMEOUT, CLIENT_TIMEOUT -> outcome.reason
+            CONNECTION_FAILED, RESPONSE_ERROR, PROCESSING_CANCELLED -> "error"
+            else -> "failure"
         }
+        when (durationTag) {
+            "success" -> succeeded.increment()
+            "error", "client_timeout" -> errors.increment()
+            else -> failed.increment()
+        }
+        responseTime.record(elapsedNanos, TimeUnit.NANOSECONDS)
+        durations.getValue(durationTag).record(elapsedNanos, TimeUnit.NANOSECONDS)
     }
 }

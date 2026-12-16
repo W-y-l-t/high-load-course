@@ -6,11 +6,11 @@ Content-Type: application/json
 {
   "serviceName": "{{serviceName}}",
   "token": "{{token}}",
-  "branch": "main",
-  "accounts": "acc-12,acc-20",
-  "ratePerSecond": 2,
-  "testCount": 10,
-  "processingTimeMillis": 80000,
+  "branch": "hopeless",
+  "accounts": "acc-12",
+  "ratePerSecond": 1000,
+  "testCount": 200000,
+  "processingTimeMillis": 50000,
   "onPremises": true
 }
 
@@ -24,17 +24,17 @@ $token = [System.Net.NetworkCredential]::new(
   '',
   (Read-Host -Prompt 'Payment token' -AsSecureString)
 ).Password
-$branch = Read-Host -Prompt 'Git branch'
-$accounts = Read-Host -Prompt 'Payment accounts, for example acc-3'
+$branch = 'hopeless'
+$accounts = 'acc-12'
 
 $body = @{
   serviceName = $serviceName
   token = $token
   branch = $branch
   accounts = $accounts
-  ratePerSecond = 11
-  testCount = 1200
-  processingTimeMillis = 80000
+  ratePerSecond = 1000
+  testCount = 200000
+  processingTimeMillis = 50000
   onPremises = $true
 } | ConvertTo-Json
 

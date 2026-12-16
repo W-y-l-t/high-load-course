@@ -1,37 +1,24 @@
 package ru.quipy.common.utils
 
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import org.slf4j.Logger
-import org.slf4j.LoggerFactory
 import java.time.Duration
-import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 class LeakingBucketRateLimiter(
-    private val rate: Long,
-    private val window: Duration,
+    rate: Long,
+    window: Duration,
     bucketSize: Int,
-) : RateLimiter {
-    private val rateLimiterScope = CoroutineScope(Executors.newSingleThreadExecutor().asCoroutineDispatcher())
+) : RateLimiter, AutoCloseable {
     private val queue = LinkedBlockingQueue<Int>(bucketSize)
-
-    override fun tick(): Boolean {
-        return queue.offer(1)
-    }
-
-    private val releaseJob = rateLimiterScope.launch {
-        while (true) {
-            delay(window.toMillis())
-            for (i in 0..rate) {
-                queue.poll()
-            }
+    private val drain = rateLimiterScheduler.scheduleWithFixedDelay({
+        for (i in 0..rate) {
+            queue.poll() ?: break
         }
-    }.invokeOnCompletion { th -> if (th != null) logger.error("Rate limiter release job completed", th) }
+    }, window.toNanos(), window.toNanos(), TimeUnit.NANOSECONDS)
 
-    companion object {
-        private val logger: Logger = LoggerFactory.getLogger(LeakingBucketRateLimiter::class.java)
+    override fun tick(): Boolean = queue.offer(1)
+
+    override fun close() {
+        drain.cancel(false)
     }
 }
