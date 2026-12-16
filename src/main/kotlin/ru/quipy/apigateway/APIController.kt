@@ -75,8 +75,9 @@ class APIController(
         } catch (e: RejectedExecutionException) {
             rejectedPayments.increment()
             logger.warn("Payment admission rejected; returning HTTP 429")
+            val retryAt = System.currentTimeMillis() + 100L
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
-                .header(HttpHeaders.RETRY_AFTER, deadline.toString())
+                .header(HttpHeaders.RETRY_AFTER, retryAt.toString())
                 .build<Void>()
         }
 
