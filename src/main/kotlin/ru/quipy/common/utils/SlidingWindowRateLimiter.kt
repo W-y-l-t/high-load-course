@@ -1,5 +1,8 @@
 package ru.quipy.common.utils
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.Duration
 import java.util.ArrayDeque
 import java.util.PriorityQueue
@@ -19,6 +22,7 @@ class SlidingWindowRateLimiter(
 
     private val windowNanos = window.toNanos()
     private val lock = ReentrantLock()
+    private val suspendQueue = Mutex()
     private val nextPermit = lock.newCondition()
     private val permits = ArrayDeque<Long>()
     private val waiters = PriorityQueue(compareBy<Waiter> { it.deadline }.thenBy { it.arrivalOrder })
@@ -28,6 +32,17 @@ class SlidingWindowRateLimiter(
 
     override fun tick(): Boolean = lock.withLock {
         waiters.isEmpty() && tryAcquire(System.nanoTime())
+    }
+
+    suspend fun awaitPermit() = suspendQueue.withLock {
+        while (true) {
+            val waitNanos = lock.withLock {
+                val now = System.nanoTime()
+                if (tryAcquire(now)) 0L else windowNanos - (now - permits.peekFirst())
+            }
+            if (waitNanos == 0L) break
+            delay(1L + (waitNanos - 1L) / 1_000_000L)
+        }
     }
 
     fun tryTickBefore(deadline: Long): Boolean {

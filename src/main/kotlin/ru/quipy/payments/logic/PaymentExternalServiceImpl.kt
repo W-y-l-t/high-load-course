@@ -58,6 +58,7 @@ class PaymentExternalSystemAdapterImpl(
     private val accountMetrics = PaymentAccountMetrics(account, meterRegistry, timeoutPolicy, concurrencyLimit)
     private val requestMetrics = RequestMetrics(meterRegistry)
     private val requestRateLimiter = SlidingWindowRateLimiter(account.rateLimitPerSec.toLong(), rateWindow)
+    private val outboundRateLimiter = SlidingWindowRateLimiter(account.rateLimitPerSec.toLong(), rateWindow)
     private val throughputPerMillis = minOf(
         account.rateLimitPerSec.toDouble() / 1000,
         concurrencyLimit.toDouble() / account.averageProcessingTime.toMillis().coerceAtLeast(1),
@@ -108,6 +109,7 @@ class PaymentExternalSystemAdapterImpl(
             withTimeoutOrNull(deadline - now()) {
                 concurrentRequests.acquire()
                 acquired = true
+                outboundRateLimiter.awaitPermit()
             } ?: return null
 
             val remainingMillis = deadline - now()
