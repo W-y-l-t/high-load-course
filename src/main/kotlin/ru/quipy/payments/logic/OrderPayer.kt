@@ -11,6 +11,7 @@ import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.ThreadPoolExecutor
@@ -30,11 +31,15 @@ class OrderPayer(
 
     // Each accepted payment owns one slot through its final write, including all HTTP attempts.
     private val slots = Semaphore(maxPending)
+    private val admissionTimer = Executors.newSingleThreadScheduledExecutor(NamedThreadFactory("payment-admission"))
     private val paymentExecutor = ThreadPoolExecutor(
-        threads, threads, 0L, TimeUnit.MILLISECONDS,
+        threads,
+        threads,
+        0L,
+        TimeUnit.MILLISECONDS,
         ArrayBlockingQueue(maxPending),
         NamedThreadFactory("payment-submission-executor"),
-        ThreadPoolExecutor.AbortPolicy(),
+        ThreadPoolExecutor.AbortPolicy()
     )
 
     init {
@@ -43,47 +48,46 @@ class OrderPayer(
 
     fun processPayment(orderId: UUID, amount: Int, paymentId: UUID, deadline: Long): CompletableFuture<Long> {
         val createdAt = now()
-        val account = paymentService.selectAccount() ?: reject("no_account")
-        reserve(account.admissionCapacity(deadline, createdAt))
-        if (!account.tryAdmit()) {
-            slots.release()
-            reject("rate")
-        }
+        val account = paymentService.selectAccount() ?: throw RejectedExecutionException("no_account")
+        val delayNanos = reserve(account, deadline)
 
         val accepted = try {
-            CompletableFuture.supplyAsync({
+            waitForAdmission(delayNanos).thenApplyAsync({
                 paymentESService.create { it.create(paymentId, orderId, amount) }
-                metrics.accepted()
                 createdAt
             }, paymentExecutor)
         } catch (e: RejectedExecutionException) {
             slots.release()
-            reject("executor")
+            throw e
         }
 
         accepted.thenCompose { account.performPayment(paymentId, amount, deadline) }
             .thenAcceptAsync({ result -> saveResult(paymentId, createdAt, result) }, paymentExecutor)
             .whenComplete { _, error ->
                 slots.release()
-                if (error != null) {
-                    val outcome = if (accepted.isCompletedExceptionally) {
-                        PaymentOutcome.CREATION_WRITE_ERROR
-                    } else {
-                        PaymentOutcome.RESULT_WRITE_ERROR
-                    }
-                    metrics.finished(outcome)
-                    logger.error("Payment {} failed at {}", paymentId, outcome, error)
-                }
+                if (error != null) logger.error("Payment {} failed", paymentId, error)
             }
 
         return accepted
     }
 
     @Synchronized
-    private fun reserve(capacity: Int) {
-        if (stopping) reject("executor")
-        if (capacity <= 0) reject("deadline")
-        if (maxPending - slots.availablePermits() >= capacity || !slots.tryAcquire()) reject("capacity")
+    private fun reserve(account: PaymentExternalSystemAdapter, deadline: Long): Long {
+        val pending = maxPending - slots.availablePermits()
+        if (stopping || pending >= maxPending) throw RejectedExecutionException("capacity")
+        val delay = account.reserveAdmissionDelayNanos(deadline, pending) ?: throw RejectedExecutionException("admission")
+        if (!slots.tryAcquire()) throw RejectedExecutionException("capacity")
+        return delay
+    }
+
+    private fun waitForAdmission(delayNanos: Long): CompletableFuture<Unit> {
+        if (delayNanos == 0L) return CompletableFuture.completedFuture(Unit)
+
+        // The payment owns a slot while waiting. The timer only signals readiness for JDBC.
+        val ready = CompletableFuture<Unit>()
+        admissionTimer.schedule({ ready.complete(Unit) }, delayNanos, TimeUnit.NANOSECONDS)
+        metrics.deferred()
+        return ready
     }
 
     private fun saveResult(paymentId: UUID, createdAt: Long, result: PaymentResult) {
@@ -96,12 +100,6 @@ class OrderPayer(
                 },
             )
         }
-        metrics.finished(result.outcome)
-    }
-
-    private fun reject(reason: String): Nothing {
-        metrics.rejected(reason)
-        throw RejectedExecutionException(reason)
     }
 
     @PreDestroy
@@ -116,6 +114,7 @@ class OrderPayer(
                 }
             }
         } finally {
+            admissionTimer.shutdown()
             paymentExecutor.shutdown()
         }
     }

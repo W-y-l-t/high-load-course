@@ -9,9 +9,8 @@ interface PaymentService {
 }
 
 interface PaymentExternalSystemAdapter : AutoCloseable {
-    fun admissionCapacity(deadline: Long, now: Long): Int
-
-    fun tryAdmit(): Boolean
+    /** Returns the delay before starting the payment, or null if it cannot be admitted. */
+    fun reserveAdmissionDelayNanos(deadline: Long, pending: Int): Long?
 
     fun performPayment(paymentId: UUID, amount: Int, deadline: Long): CompletableFuture<PaymentResult>
 
@@ -31,9 +30,7 @@ enum class PaymentOutcome {
     CLIENT_TIMEOUT,
     RESPONSE_ERROR,
     PROCESSING_CANCELLED,
-    PROCESSING_ERROR,
-    CREATION_WRITE_ERROR,
-    RESULT_WRITE_ERROR;
+    PROCESSING_ERROR;
 
     val reason = name.lowercase()
 }

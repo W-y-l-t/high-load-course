@@ -13,7 +13,6 @@ internal class PaymentAccountMetrics(
     properties: PaymentAccountProperties,
     registry: MeterRegistry,
     timeoutPolicy: PaymentTimeoutPolicy,
-    concurrencyLimit: Int,
 ) {
     private val requests = RequestMetrics(registry)
     private val inFlight = AtomicInteger()
@@ -24,15 +23,9 @@ internal class PaymentAccountMetrics(
     private val failed = registry.counter("payments.provider.requests", tags.and("outcome", "failure"))
     private val errors = registry.counter("payments.provider.requests", tags.and("outcome", "error"))
     private val retries = registry.counter("payments.provider.retries", tags)
-    private val admissionWait = Timer.builder("payments.provider.admission.wait")
-        .description("Time from attempt start to HTTP submission, including the wait for local capacity")
-        .tags(tags).publishPercentiles(0.5, 0.95, 0.99).register(registry)
-    private val responseTime = Timer.builder("payments.provider.response.duration")
-        .description("Time from HTTP submission until the attempt finishes")
-        .tags(tags).publishPercentiles(0.5, 0.95, 0.99).register(registry)
     private val durations = listOf("success", "failure", "client_timeout", "provider_timeout", "error").associateWith { outcome ->
         Timer.builder("payments.provider.request.duration")
-            .description("Payment attempt duration through response decoding")
+            .description("HTTP attempt duration through response decoding, excluding queue and limiter waits")
             .tags(tags.and("outcome", outcome))
             .publishPercentiles(0.5, 0.9, 0.95, 0.99)
             .register(registry)
@@ -42,26 +35,21 @@ internal class PaymentAccountMetrics(
         Gauge.builder("payments.provider.inflight", inFlight) { it.get().toDouble() }
             .description("Local HTTP calls in progress, including response body consumption")
             .tags(tags).register(registry)
-        Gauge.builder("payments.provider.transport.running", inFlight) { it.get().toDouble() }
-            .tags(tags).register(registry)
-        Gauge.builder("payments.provider.transport.limit", concurrencyLimit) { it.toDouble() }
-            .tags(tags).strongReference(true).register(registry)
         Gauge.builder("payments.provider.concurrency.limit", properties) { it.parallelRequests.toDouble() }
             .description("Provider account concurrency limit")
             .tags(tags).strongReference(true).register(registry)
         Gauge.builder("payments.provider.timeout.seconds", timeoutPolicy) { it.maxServerTimeout.toMillis() / 1_000.0 }
-            .description("Maximum timeout sent to the provider in seconds")
+            .description("Configured per-attempt timeout in seconds")
             .tags(tags.and("source", "provider")).strongReference(true).register(registry)
         Gauge.builder("payments.provider.timeout.seconds", timeoutPolicy) { it.maxCallTimeout.toMillis() / 1_000.0 }
-            .description("Maximum JDK HTTP request timeout in seconds")
+            .description("Configured per-attempt timeout in seconds")
             .tags(tags.and("source", "client")).strongReference(true).register(registry)
     }
 
-    fun started(isRetry: Boolean, waitNanos: Long) {
+    fun started(isRetry: Boolean) {
         if (inFlight.incrementAndGet() > limit) exceeded.increment()
         if (isRetry) retries.increment()
         requests.paymentOutgoing.increment()
-        admissionWait.record(waitNanos, TimeUnit.NANOSECONDS)
     }
 
     fun finished(outcome: PaymentOutcome, elapsedNanos: Long) {
@@ -77,7 +65,6 @@ internal class PaymentAccountMetrics(
             "error", "client_timeout" -> errors.increment()
             else -> failed.increment()
         }
-        responseTime.record(elapsedNanos, TimeUnit.NANOSECONDS)
         durations.getValue(durationTag).record(elapsedNanos, TimeUnit.NANOSECONDS)
     }
 }

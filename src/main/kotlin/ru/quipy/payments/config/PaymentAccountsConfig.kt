@@ -10,9 +10,7 @@ import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import ru.quipy.common.utils.NamedThreadFactory
-import ru.quipy.payments.logic.PaymentAccountProperties
-import ru.quipy.payments.logic.PaymentExternalSystemAdapter
-import ru.quipy.payments.logic.PaymentExternalSystemAdapterImpl
+import ru.quipy.payments.logic.*
 import java.net.URI
 import java.net.URLEncoder
 import java.net.http.HttpClient
@@ -29,7 +27,7 @@ class PaymentAccountsConfig {
         Runtime.getRuntime().availableProcessors().coerceIn(2, 8),
         NamedThreadFactory("payment-http"),
     )
-    private val client = HttpClient.newBuilder()
+    private val javaClient = HttpClient.newBuilder()
         .executor(httpExecutor)
         .connectTimeout(Duration.ofSeconds(5))
         .version(HttpClient.Version.HTTP_2)
@@ -60,34 +58,33 @@ class PaymentAccountsConfig {
     @Bean
     fun accountAdapters(meterRegistry: MeterRegistry): List<PaymentExternalSystemAdapter> {
         require(maxConcurrentCalls > 0) { "Payment HTTP concurrency must be positive" }
-        val service = URLEncoder.encode(serviceName, StandardCharsets.UTF_8)
-        val key = URLEncoder.encode(token, StandardCharsets.UTF_8)
+        val api = "http://$paymentProviderHostPort/external"
+        val credentials = "serviceName=${encode(serviceName)}&token=${encode(token)}"
         val request = HttpRequest.newBuilder()
-            .uri(URI("http://$paymentProviderHostPort/external/accounts?serviceName=$service&token=$key"))
+            .uri(URI("$api/accounts?$credentials"))
             .timeout(Duration.ofSeconds(10))
             .GET()
             .build()
 
-        val response = client.send(request, HttpResponse.BodyHandlers.ofByteArray())
-        check(response.statusCode() == 200) { "Failed to fetch payment accounts, HTTP ${response.statusCode()}" }
+        val resp = javaClient.send(request, HttpResponse.BodyHandlers.ofByteArray())
+        check(resp.statusCode() == 200) { "Failed to fetch payment accounts, HTTP ${resp.statusCode()}" }
         val allowed = allowedAccounts.map { it.trim() }.toSet()
-        val accounts = mapper.readValue(response.body(), Array<PaymentAccountProperties>::class.java)
+        return mapper.readValue(resp.body(), Array<PaymentAccountProperties>::class.java)
             .filter { it.enabled && it.accountName in allowed }
-        logger.info("Payment accounts over {}: {}", response.version(), accounts)
-
-        return accounts.map {
-            PaymentExternalSystemAdapterImpl(
-                it,
-                client,
-                paymentProviderHostPort,
-                token,
-                meterRegistry,
-                maxConcurrentCalls,
-                serverTimeoutMillis,
-                callTimeoutMillis,
-            )
-        }
+            .onEach { logger.info("Payment account over {}: {}", resp.version(), it) }
+            .map {
+                PaymentExternalSystemAdapterImpl(
+                    it,
+                    javaClient,
+                    "$api/process?$credentials&accountName=${encode(it.accountName)}",
+                    meterRegistry,
+                    maxConcurrentCalls,
+                    PaymentTimeoutPolicy(it.averageProcessingTime, serverTimeoutMillis, callTimeoutMillis),
+                )
+            }
     }
+
+    private fun encode(value: String) = URLEncoder.encode(value, StandardCharsets.UTF_8)
 
     @PreDestroy
     fun stop() = httpExecutor.shutdown()

@@ -14,13 +14,7 @@ class PaymentExecutorMetrics(
     @param:Value("\${payment.service-name}") private val serviceName: String,
 ) {
     private val tags = Tags.of("service", serviceName)
-    private val accepted = meterRegistry.counter("payments.accepted", tags)
-    private val completions = PaymentOutcome.entries.associateWith { outcome ->
-        meterRegistry.counter("payments.finished", tags.and("reason", outcome.reason))
-    }
-    private val rejections = listOf("no_account", "deadline", "capacity", "rate", "executor").associateWith { reason ->
-        meterRegistry.counter("payments.admission.rejections", tags.and("reason", reason))
-    }
+    private val deferred = meterRegistry.counter("payments.admission.deferred", tags)
 
     fun bindTo(executor: ThreadPoolExecutor, inFlight: () -> Int) {
         Gauge.builder("payments.accepted.inflight", inFlight) { it().toDouble() }
@@ -33,9 +27,5 @@ class PaymentExecutorMetrics(
         ).bindTo(meterRegistry)
     }
 
-    fun rejected(reason: String) = rejections.getValue(reason).increment()
-
-    fun accepted() = accepted.increment()
-
-    fun finished(outcome: PaymentOutcome) = completions.getValue(outcome).increment()
+    fun deferred() = deferred.increment()
 }

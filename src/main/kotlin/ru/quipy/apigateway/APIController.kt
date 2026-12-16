@@ -1,6 +1,9 @@
 package ru.quipy.apigateway
 
 import io.micrometer.core.instrument.MeterRegistry
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
@@ -14,12 +17,17 @@ import java.util.concurrent.RejectedExecutionException
 
 @RestController
 class APIController(
-    meterRegistry: MeterRegistry,
-    private val requestMetrics: RequestMetrics,
-    private val orderRepository: OrderRepository,
-    private val orderPayer: OrderPayer,
-) {
+        private val meterRegistry: MeterRegistry,
+        private val requestMetrics: RequestMetrics) {
+
+    val logger: Logger = LoggerFactory.getLogger(APIController::class.java)
+
     private val rejectedPayments = meterRegistry.counter("payments.admission.rejected")
+    @Autowired
+    private lateinit var orderRepository: OrderRepository
+
+    @Autowired
+    private lateinit var orderPayer: OrderPayer
 
     @PostMapping("/users")
     fun createUser(@RequestBody req: CreateUserRequest): User {
@@ -69,6 +77,7 @@ class APIController(
             }
         } catch (e: RejectedExecutionException) {
             rejectedPayments.increment()
+            logger.debug("Payment admission rejected: {}", e.message)
             // Bombardier expects the next attempt's Unix timestamp in milliseconds.
             val retryAt = System.currentTimeMillis() + 100L
             val response = ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
